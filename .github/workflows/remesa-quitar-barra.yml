@@ -1,0 +1,59 @@
+name: REMESA quitar barra inferior
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/remesa-quitar-barra.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  aplicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Eliminar solo navegacion inferior
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path('index.html')
+          s = p.read_text(encoding='utf-8')
+          original = s
+          pattern = r'<nav class="nav" aria-label="Navegación">.*?</nav>'
+          s, count = re.subn(pattern, '', s, count=1, flags=re.S)
+          if not count and 'REMESA_SIN_BARRA_INFERIOR_V1' not in s:
+              raise SystemExit('No se encontró la barra inferior; no se modificó nada.')
+          if count:
+              s = s.replace('padding:14px 12px 100px;', 'padding:14px 12px 24px;', 1)
+              s = s.replace('</style>', '/* REMESA_SIN_BARRA_INFERIOR_V1 */\n</style>', 1)
+          if s != original:
+              p.write_text(s, encoding='utf-8')
+          print('Barra inferior eliminada; calculadora, mercado y ajustes conservados.')
+          PY
+          git diff --check
+      - name: Comprobar JavaScript
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          t=Path('index.html').read_text(encoding='utf-8')
+          m=re.search(r'<script>(.*?)</script>',t,re.S)
+          if not m: raise SystemExit('Script no encontrado')
+          Path('/tmp/check.js').write_text(m.group(1),encoding='utf-8')
+          assert '<nav class="nav"' not in t
+          assert 'id="calc"' in t and 'id="market"' in t and 'id="settings"' in t
+          PY
+          node --check /tmp/check.js
+      - name: Guardar y publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add index.html
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'REMESA eliminar solo barra inferior'
+            git push
+          fi
+          gh workflow run actualizar-binance.yml --ref main
