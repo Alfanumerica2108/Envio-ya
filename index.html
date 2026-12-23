@@ -29,7 +29,7 @@ const manual=load('remesaManualRates')||{};const key=(c,s)=>c+(s==='BUY'?'Buy':'
 for(const c of ['ARS','BOB']){let k=key(c,side[c]);if(!valid(manual[k])){let v=get(c==='ARS'?'manualBuy':'manualSell',get(c==='ARS'?'buy':'sell'));if(valid(v))manual[k]=Number(v)}}
 let auto=true,mode='ARS',latest=null,busy=false;put('autoMode',true);
 const validRates=r=>r&&Number.isFinite(Date.parse(r.updatedAt))&&Date.parse(r.updatedAt)<=Date.now()+300000&&valid(r.ars?.price??r.arsBuy?.price)&&valid(r.bob?.price??r.bobSell?.price);
-let rates=load('lastBinanceRates_v1');if(!validRates(rates))rates=null;
+let rates=null; // Sin mostrar precios guardados hasta verificar archivo actual
 function entry(c,s){if(!rates)return null;const k=(c==='ARS'?'ars':'bob')+(s==='BUY'?'Buy':'Sell');return rates[k]||(c==='ARS'&&s==='BUY'?rates.ars:c==='BOB'&&s==='SELL'?rates.bob:null)}
 function invalidate(){latest=null;$('result').textContent='—';$('details').hidden=true;$('error').hidden=true}
 function paintPrices(){const old=$('buy').value+'|'+$('sell').value;for(const c of ['ARS','BOB']){const field=$(c==='ARS'?'buy':'sell'),k=key(c,side[c]);const val=auto&&rates?entry(c,side[c])?.price:manual[k];field.value=input(val);$(c==='ARS'?'arsLabel':'bobLabel').textContent=(side[c]==='BUY'?'Compra':'Venta')+' USDT '+c;for(const b of document.querySelectorAll('[data-country="'+c+'"]')){const active=b.dataset.side===side[c];b.classList.toggle('selected',active);b.setAttribute('aria-pressed',String(active))}}$('auto').checked=auto;if(old!==$('buy').value+'|'+$('sell').value)invalidate()}
@@ -39,19 +39,41 @@ for(const b of document.querySelectorAll('[data-country]'))b.onclick=()=>{const 
 for(const c of ['ARS','BOB']){const field=$(c==='ARS'?'buy':'sell');field.addEventListener('input',()=>{if(auto){for(const other of ['ARS','BOB']){const f=$(other==='ARS'?'buy':'sell');if(valid(f.value))manual[key(other,side[other])]=Number(f.value)}auto=false;put('autoMode',false);$('auto').checked=false}const k=key(c,side[c]);if(valid(field.value))manual[k]=Number(field.value);else delete manual[k];put('remesaManualRates',JSON.stringify(manual));put(c==='ARS'?'manualBuy':'manualSell',field.value);put(c==='ARS'?'buy':'sell',field.value);invalidate();showStatus()})}
 $('auto').onchange=()=>setAuto($('auto').checked);
 async function json(url){const r=await fetch(url+'?t='+Date.now(),{cache:'no-store',signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error('HTTP '+r.status);return r.json()}
-let marketFetchOK=false;
+let marketFetchOK=false; // REMESA_SEGURIDAD_VENCIDOS_V2
 function renderMarketIndicator(ok){
   const b=$('refresh');
   b.classList.remove('is-fresh','is-stale','is-loading');
   b.classList.add(ok?'is-fresh':'is-stale');
   b.textContent=ok?'Actualizado':'No actualizado';
 }
-async function refreshRates(){if(busy)return;busy=true;marketFetchOK=false;$('refresh').disabled=true;$('refresh').textContent='Consultando…';$('refresh').classList.remove('is-fresh','is-stale');$('refresh').classList.add('is-loading');try{const r=await json('./precios.json');if(!validRates(r))throw Error('Datos incompletos');marketFetchOK=true;if(!rates||Date.parse(r.updatedAt)>=Date.parse(rates.updatedAt)){rates=r;put('lastBinanceRates_v1',JSON.stringify(r))}paintPrices();showStatus()}catch(e){paintPrices();showStatus(e.message)}finally{busy=false;$('refresh').disabled=false;renderMarketIndicator(marketFetchOK&&freshMarket())}}
+async function refreshRates(){
+  if(busy)return;
+  busy=true;marketFetchOK=false;
+  const b=$('refresh');b.disabled=true;b.textContent='Consultando…';
+  b.classList.remove('is-fresh','is-stale');b.classList.add('is-loading');
+  try{
+    const r=await json('./precios.json');
+    const t=Date.parse(r?.updatedAt);
+    if(!validRates(r)||!Number.isFinite(t)||Date.now()-t<0||Date.now()-t>=600000)
+      throw Error('Cotizaciones P2P vencidas o incompletas');
+    // Jamás sustituir una lectura del servidor por una cotización antigua guardada.
+    rates=r;marketFetchOK=true;
+    put('lastBinanceRates_v1',JSON.stringify(r));
+    paintPrices();showStatus();
+  }catch(e){
+    // Datos antiguos no deben seguir en pantalla aunque existan en memoria local.
+    marketFetchOK=false;rates=null;
+    paintPrices();invalidate();showStatus(e.message);
+  }finally{
+    busy=false;b.disabled=false;
+    renderMarketIndicator(freshMarket());
+  }
+}
 const validBlue=b=>b&&valid(b.compra)&&valid(b.venta)&&Number(b.venta)>=Number(b.compra)&&Number.isFinite(Date.parse(b.updatedAt))&&Date.parse(b.updatedAt)<=Date.now()+300000;let blue=load('lastDolarBlue_v1'),blueBusy=false;if(!validBlue(blue))blue=null;
 function showBlue(err=''){if(!blue){$('blueBuy').textContent=$('blueSell').textContent='—';$('blueStatus').textContent='Sin cotización disponible.';return}$('blueBuy').textContent=money(blue.compra,'ARS');$('blueSell').textContent=money(blue.venta,'ARS');$('blueStatus').textContent='Actualizado: '+stamp(blue.updatedAt)+(Date.now()-Date.parse(blue.updatedAt)>3600000?' · Anterior':'')+(err?' · Sin datos nuevos':'')}
 async function refreshBlue(){if(blueBusy)return;blueBusy=true;try{const b=await json('./dolar-blue.json');if(!validBlue(b))throw Error('Datos inválidos');if(!blue||Date.parse(b.updatedAt)>=Date.parse(blue.updatedAt)){blue=b;put('lastDolarBlue_v1',JSON.stringify(b))}showBlue()}catch(e){showBlue(e.message)}finally{blueBusy=false}}
 async function refreshAll(){auto=true;put('autoMode',true);await Promise.all([refreshRates(),refreshBlue()]);} $('refresh').onclick=refreshAll;
-function freshMarket(){const t=rates&&Date.parse(rates.updatedAt);return auto&&Number.isFinite(t)&&Date.now()-t>=0&&Date.now()-t<10*60*1000&&['ARS','BOB'].every(c=>['BUY','SELL'].every(q=>valid(entry(c,q)?.price)));}
+function freshMarket(){const t=rates&&Date.parse(rates.updatedAt);return auto&&marketFetchOK&&Number.isFinite(t)&&Date.now()-t>=0&&Date.now()-t<10*60*1000&&['ARS','BOB'].every(c=>['BUY','SELL'].every(q=>valid(entry(c,q)?.price)));}
 let toastTimeout=null;
 function quoteToast(ok){return;let el=document.getElementById('remesaRefreshToast');if(!el){el=document.createElement('div');el.id='remesaRefreshToast';el.setAttribute('role','status');el.style.cssText='position:fixed;top:28px;left:50%;transform:translateX(-50%);z-index:9999;background:#0d322c;color:#e7fff6;border:1px solid #359c7c;border-radius:14px;padding:12px 17px;box-shadow:0 8px 25px #0008;font:700 14px system-ui;white-space:nowrap;max-width:95vw;text-align:center';document.body.appendChild(el)}el.textContent=ok?'✓ Precios actualizados':'⚠ No se pudo actualizar';el.hidden=false;clearTimeout(toastTimeout);toastTimeout=setTimeout(()=>el.hidden=true,2000)}
 let pullY=null,pullActive=false;
@@ -70,5 +92,5 @@ async function copyAlias(){try{await navigator.clipboard.writeText(ALIAS);return
 let quoteBlob=null,quoteURL=null,shareText='';
 function makeQuote(data){const canvas=document.createElement('canvas');canvas.width=840;canvas.height=765;const c=canvas.getContext('2d'),mint='#b7fff0',white='#f4f7fa',muted='#aab5c3';c.fillStyle='#080c12';c.fillRect(0,0,840,765);function text(s,x,y,size,col=white,weight=400,align='center'){c.font=weight+' '+size+'px Roboto, Arial, sans-serif';c.fillStyle=col;c.textAlign=align;c.textBaseline='middle';c.fillText(s,x,y)}function line(y){c.strokeStyle='#29343f';c.lineWidth=1.5;c.beginPath();c.moveTo(55,y);c.lineTo(785,y);c.stroke()}function round(x,y,w,h,r,color){c.fillStyle=color;c.beginPath();c.roundRect(x,y,w,h,r);c.fill()}function flag(x,y,colors,arg=false){const w=44,h=30;c.save();c.beginPath();c.roundRect(x,y,w,h,4);c.clip();colors.forEach((col,i)=>{c.fillStyle=col;c.fillRect(x,y+i*h/3,w,h/3)});if(arg){c.fillStyle='#e9b83c';c.beginPath();c.arc(x+w/2,y+h/2,3.5,0,Math.PI*2);c.fill()}c.restore()}round(177,47,92,92,24,'#142b30');c.save();c.translate(177,47);c.scale(.92,.92);text('$',50,50,50,mint,600);c.strokeStyle=mint;c.lineWidth=4;c.lineCap='round';c.lineJoin='round';c.stroke(new Path2D('M19 36 A34 34 0 0 1 79 33 M66 33 H79 V20 M81 64 A34 34 0 0 1 21 67 M34 67 H21 V80'));c.restore();text('R E M E S A',295,94,42,white,650,'left');line(166);flag(222,197,['#75aadb','#fff','#75aadb'],true);text('Importe a pagar',290,212,29,muted,400,'left');const pay=data.mode==='ARS'?data.amount:data.out,receive=data.mode==='ARS'?data.out:data.amount;function big(s,y,col){let size=70;c.font='650 '+size+'px Roboto, Arial, sans-serif';while(c.measureText(s).width>730&&size>32){size--;c.font='650 '+size+'px Roboto, Arial, sans-serif'}text(s,420,y,size,col,650)}big(wholeMoney(pay,'ARS'),292,white);c.strokeStyle=mint;c.lineWidth=5;c.lineCap='round';c.beginPath();c.moveTo(420,349);c.lineTo(420,393);c.lineTo(403,376);c.moveTo(420,393);c.lineTo(437,376);c.stroke();flag(204,429,['#d92b2d','#f5d02c','#178147']);text('Importe a recibir',272,444,29,muted,400,'left');big(wholeMoney(receive,'BOB'),524,mint);line(593);text('Cotización vigente al momento de su emisión,',420,633,24,muted,400);text('sujeta a cambios del mercado.',420,667,24,muted,400);text(data.date.replace(/:(\d{2})$/,'')+' h',420,712,25,muted,400);return new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(Error('No se pudo generar la imagen')),'image/png'))}
 $('shareQuote').onclick=async()=>{if(!latest)return;try{quoteBlob=await makeQuote({...latest});if(quoteURL)URL.revokeObjectURL(quoteURL);quoteURL=URL.createObjectURL(quoteBlob);$('quotePreview').src=quoteURL;shareText='Alias de Mercado Pago: '+ALIAS;$('quoteMessage').textContent='';$('quoteDialog').showModal()}catch(e){alert(e.message)}};$('closeQuote').onclick=()=>$('quoteDialog').close();$('saveQuote').onclick=()=>{if(!quoteURL)return;const a=document.createElement('a');a.href=quoteURL;a.download='REMESA-cotizacion.png';a.click()};$('sendQuote').onclick=async()=>{if(!quoteBlob)return;const file=new File([quoteBlob],'REMESA-cotizacion.png',{type:'image/png'});try{if(navigator.share&&navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file],text:shareText})}else{$('saveQuote').click();$('quoteMessage').textContent='Imagen descargada. Adjunta la imagen en WhatsApp y copia el alias.'}}catch(e){if(e.name!=='AbortError')$('quoteMessage').textContent='No se pudo compartir. Usa Guardar imagen y Copiar alias.'}};
-paintPrices();showStatus();showBlue();refreshAll();document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshAll()});window.addEventListener('pageshow',e=>{if(e.persisted)refreshAll()});setInterval(refreshAll,300000);setInterval(()=>{if(!busy)renderMarketIndicator(marketFetchOK&&freshMarket());},30000);if('serviceWorker'in navigator&&location.protocol!=='file:')window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
+paintPrices();showStatus();showBlue();refreshAll();document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshAll()});window.addEventListener('pageshow',e=>{if(e.persisted)refreshAll()});setInterval(refreshAll,300000);setInterval(()=>{if(!busy){if(auto&&!freshMarket()){marketFetchOK=false;rates=null;paintPrices();invalidate();}renderMarketIndicator(freshMarket());}},5000);if('serviceWorker'in navigator&&location.protocol!=='file:')window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
 </script></body></html>
