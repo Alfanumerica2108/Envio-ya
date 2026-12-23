@@ -82,35 +82,32 @@ jobs:
                       'methods': ', '.join(method_names[:8])}
 
           def fetch_ads(fiat, side):
-              attempts = []
-              params = urllib.parse.urlencode({'fiat': fiat, 'asset': 'USDT',
-                                                 'tradeType': side, 'limit': 20})
-              attempts.append(('Binance Agent',
-                  'https://www.binance.com/bapi/c2c/v1/public/c2c/agent/ad-list?' + params, None))
-              attempts.append(('Binance P2P',
-                  'https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search',
-                  {'asset': 'USDT', 'fiat': fiat, 'tradeType': side, 'page': 1,
-                   'rows': 20, 'payTypes': [], 'publisherType': None, 'merchantCheck': False}))
-              for name, url, payload in attempts:
-                  try:
-                      ads = [parse_ad(row) for row in extract_rows(get_json(url, payload))]
-                      ads = [a for a in ads if a]
-                      # Ignorar el primer anuncio y promediar del segundo al décimo,
-                      # respetando el orden devuelto por esta fuente.
-                      chosen = ads[1:10]
-                      if len(chosen) < 2:
-                          print(f'{fiat}/{side}: no hay al menos 2 anuncios entre las posiciones 2-10 en {name}')
-                          continue
-                      avg = round(sum(ad['price'] for ad in chosen) / len(chosen), 4)
-                      print(f'{fiat}/{side}: promedio de {len(chosen)} anuncios (puestos 2-10) en {name}: {avg:.4f}')
-                      return {'price': avg,
-                              'merchant': f'Promedio de {len(chosen)} anuncios P2P',
-                              'methods': 'No equivale a un anuncio ejecutable; verificar monto y forma de pago',
-                              'method': 'promedio_2_10', 'adCount': len(chosen)}
-                  except Exception as e:
-                      print(f'{fiat}/{side}: {name} falló: {type(e).__name__}: {e}')
-                  time.sleep(1)
-              return None
+              # MISMA FUENTE DE ANUNCIOS: Binance P2P. No usar Binance Agent
+              # porque su inventario puede ser diferente del mercado de la app.
+              url = 'https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search'
+              payload = {'asset': 'USDT', 'fiat': fiat, 'tradeType': side,
+                         'page': 1, 'rows': 20, 'payTypes': [],
+                         'publisherType': None, 'merchantCheck': False}
+              try:
+                  data = get_json(url, payload)
+                  ads = [parse_ad(row) for row in extract_rows(data)]
+                  ads = [ad for ad in ads if ad]
+                  # Excluir posición 1 y promediar posiciones 2 a 10 tal como
+                  # se reciben del listado P2P. Los anuncios pueden cambiar.
+                  chosen = ads[1:10]
+                  if len(chosen) < 2:
+                      print(f'{fiat}/{side}: insuficientes anuncios P2P ({len(ads)})')
+                      return None
+                  avg = round(sum(ad['price'] for ad in chosen) / len(chosen), 4)
+                  sample = ', '.join(f"{ad['price']:.2f}" for ad in chosen)
+                  print(f'{fiat}/{side}: posiciones 2 a {len(chosen)+1}: [{sample}] => promedio {avg:.4f}')
+                  return {'price': avg,
+                          'merchant': f'Promedio de {len(chosen)} anuncios Binance P2P',
+                          'methods': 'Referencial: sin filtros por importe ni método de pago',
+                          'method': 'promedio_p2p_2_10', 'adCount': len(chosen)}
+              except Exception as e:
+                  print(f'{fiat}/{side}: error de Binance P2P: {type(e).__name__}: {e}')
+                  return None
 
           # BUY: comprar USDT con moneda local. SELL: vender USDT por moneda local.
           ars = fetch_ads('ARS', 'BUY')
@@ -120,7 +117,7 @@ jobs:
           if all(x is not None for x in (ars, ars_sell, bob_buy, bob)):
               record = {'updatedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
                         'source': 'Anuncios públicos Binance P2P',
-                        'description': 'Promedio del segundo al décimo anuncio de Binance por país y lado, como referencia no ejecutable',
+                        'description': 'Promedio de anuncios 2 a 10 de Binance P2P sin filtros de importe/pago; referencia no ejecutable',
                         'ars': ars, 'bob': bob,
                         'arsBuy': ars, 'arsSell': ars_sell,
                         'bobBuy': bob_buy, 'bobSell': bob}
