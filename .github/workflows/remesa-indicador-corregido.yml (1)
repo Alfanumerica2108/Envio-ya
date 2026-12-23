@@ -1,0 +1,108 @@
+name: REMESA - indicador unico de cotizaciones
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/remesa-indicador-corregido.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  aplicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Corregir interfaz y estado de cotizaciones
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('index.html')
+          s = p.read_text(encoding='utf-8')
+          flag = 'REMESA_INDICADOR_UNICO_V1'
+          if flag in s:
+              print('Actualizacion ya aplicada')
+          else:
+              def replace(old, new, label):
+                  global s
+                  if old not in s:
+                      raise RuntimeError('No se encontro: ' + label)
+                  s = s.replace(old, new, 1)
+
+              replace('<button id="refresh" class="linkbtn" type="button">↻ Actualizar</button>',
+                      '<button id="refresh" class="rate-indicator is-stale" type="button" aria-live="polite">No actualizado</button>',
+                      'boton de actualizar')
+
+              # Ocultar permanentemente la fecha, el texto explicativo y el bloque de anunciantes.
+              replace('<p class="muted" id="status" aria-live="polite">Consultando precios…</p>',
+                      '<p class="muted" id="status" aria-live="polite" hidden>Consultando precios…</p>',
+                      'descripcion de precios')
+              replace('<details><summary>Anunciantes y métodos de pago</summary><div id="ads"></div></details>',
+                      '<details hidden><summary>Anunciantes y métodos de pago</summary><div id="ads"></div></details>',
+                      'anunciantes')
+
+              css = '''\n/* REMESA_INDICADOR_UNICO_V1: un solo estado clicable, sin tarjetas extra */
+          #refresh.rate-indicator{font:700 12px system-ui,-apple-system,sans-serif;padding:7px 10px;min-height:34px;border-radius:10px;white-space:nowrap;transition:background .15s,color .15s;border:1px solid transparent;box-shadow:none}
+          #refresh.rate-indicator.is-fresh{background:#163d31;color:#a5f1c5;border-color:#326d50}
+          #refresh.rate-indicator.is-stale{background:#481f29;color:#ffc0c5;border-color:#9f4455}
+          #refresh.rate-indicator.is-loading{background:#25303c;color:#d7e1ec;border-color:#405267}
+          #status,[id="ads"]{display:none!important}
+          #refresh.rate-indicator:disabled{opacity:1}
+          '''
+              replace('</style>', css + '</style>', 'estilos')
+
+              # La misma pastilla sirve como control y como indicador permanente.
+              replace('let marketFetchOK=false;async function refreshRates()',
+                      '''let marketFetchOK=false;
+          function renderMarketIndicator(ok){
+            const b=$('refresh');
+            b.classList.remove('is-fresh','is-stale','is-loading');
+            b.classList.add(ok?'is-fresh':'is-stale');
+            b.textContent=ok?'Actualizado':'No actualizado';
+          }
+          async function refreshRates()''', 'estado de mercado')
+              replace("$('refresh').textContent='Consultando…';", 
+                      "$('refresh').textContent='Consultando…';$('refresh').classList.remove('is-fresh','is-stale');$('refresh').classList.add('is-loading');",
+                      'estado de consulta')
+              replace("$('refresh').textContent='↻ Actualizar'", 
+                      "renderMarketIndicator(marketFetchOK&&freshMarket())", 
+                      'final de consulta')
+              # Al arrastrar desde arriba, la consulta actualiza el mismo indicador.
+              replace('async function pullMarketRefresh(){await refreshAll();quoteToast(marketFetchOK&&freshMarket());}',
+                      'async function pullMarketRefresh(){await refreshAll();}', 
+                      'gesto de deslizar')
+              # No crear ningún aviso flotante, aunque permanezca el código de una versión anterior.
+              replace("function quoteToast(ok){let el=document.getElementById('remesaRefreshToast');", 
+                      "function quoteToast(ok){return;let el=document.getElementById('remesaRefreshToast');", 
+                      'antiguo aviso')
+              # Cuando el archivo P2P envejece, actualizar el estado sin esperar a una interacción.
+              replace("setInterval(refreshAll,300000);", 
+                      "setInterval(refreshAll,300000);setInterval(()=>{if(!busy)renderMarketIndicator(marketFetchOK&&freshMarket());},30000);", 
+                      'control de vencimiento')
+              p.write_text(s, encoding='utf-8')
+              print('Indicador unico y secciones ocultas aplicados')
+          PY
+      - name: Validar JavaScript
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          src=Path('index.html').read_text(encoding='utf-8')
+          js=re.search(r'<script>(.*?)</script>', src, flags=re.S)
+          if not js: raise SystemExit('No se encontro el script')
+          Path('/tmp/remesa-check.js').write_text(js.group(1),encoding='utf-8')
+          PY
+          node --check /tmp/remesa-check.js
+          git diff --check
+      - name: Guardar cambios
+        shell: bash
+        run: |
+          git add index.html
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'REMESA: un solo indicador verde o rojo y ocultar descripciones'
+            git push
+          fi
