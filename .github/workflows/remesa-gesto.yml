@@ -1,0 +1,72 @@
+name: Actualizar REMESA con gesto
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/remesa-gesto.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  instalar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Incorporar cambios sin perder funciones
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('index.html')
+          s=p.read_text(encoding='utf-8')
+          assert 'function refreshRates()' in s and 'function calculate(' in s and 'function refreshAll()' in s, 'Versión de REMESA no compatible'
+          assert 'id="auto"' in s and 'id="status"' in s and 'id="refresh"' in s, 'Faltan controles'
+          if 'function pullMarketRefresh(' in s:
+              print('Ya está actualizado')
+          else:
+              old='<label class="auto-label">Binance P2P · Automático<input id="auto" type="checkbox" checked></label>'
+              assert old in s, 'No se encontró la sección P2P'
+              s=s.replace(old,'<input id="auto" type="checkbox" checked hidden aria-hidden="true">',1)
+              s=s.replace("let auto=get('autoMode','true')!=='false',mode='ARS',latest=null,busy=false;", "let auto=true,mode='ARS',latest=null,busy=false;put('autoMode',true);",1)
+              # refresco siempre permite volver al automático después de un ajuste manual
+              old="function refreshAll(){refreshRates();refreshBlue()}$('refresh').onclick=refreshAll;"
+              new="""async function refreshAll(){auto=true;put('autoMode',true);await Promise.all([refreshRates(),refreshBlue()]);} $('refresh').onclick=refreshAll;
+          function freshMarket(){const t=rates&&Date.parse(rates.updatedAt);return auto&&Number.isFinite(t)&&Date.now()-t>=0&&Date.now()-t<10*60*1000&&['ARS','BOB'].every(c=>['BUY','SELL'].every(q=>valid(entry(c,q)?.price)));}
+          let toastTimeout=null;
+          function quoteToast(ok){let el=document.getElementById('remesaRefreshToast');if(!el){el=document.createElement('div');el.id='remesaRefreshToast';el.setAttribute('role','status');el.style.cssText='position:fixed;top:28px;left:50%;transform:translateX(-50%);z-index:9999;background:#0d322c;color:#e7fff6;border:1px solid #359c7c;border-radius:14px;padding:12px 17px;box-shadow:0 8px 25px #0008;font:700 14px system-ui;white-space:nowrap;max-width:95vw;text-align:center';document.body.appendChild(el)}el.textContent=ok?'✓ Precios actualizados':'⚠ No se pudo actualizar';el.hidden=false;clearTimeout(toastTimeout);toastTimeout=setTimeout(()=>el.hidden=true,2000)}
+          let pullY=null,pullActive=false;
+          document.addEventListener('touchstart',e=>{pullY=window.scrollY<8&&e.touches.length?e.touches[0].clientY:null;pullActive=false},{passive:true});
+          document.addEventListener('touchmove',e=>{if(pullY!==null&&e.touches.length&&window.scrollY<8&&e.touches[0].clientY-pullY>85)pullActive=true},{passive:true});
+          async function pullMarketRefresh(){await refreshAll();quoteToast(freshMarket());}
+          document.addEventListener('touchend',()=>{if(pullActive)pullMarketRefresh();pullY=null;pullActive=false},{passive:true});
+          """
+              assert old in s,'No se encontró función de actualización'
+              s=s.replace(old,new,1)
+              # confirmación solo si la lectura del archivo P2P fue exitosa
+              s=s.replace("async function refreshRates(){if(busy)return;busy=true;","let marketFetchOK=false;async function refreshRates(){if(busy)return;busy=true;marketFetchOK=false;",1)
+              s=s.replace("if(!validRates(r))throw Error('Datos incompletos');","if(!validRates(r))throw Error('Datos incompletos');marketFetchOK=true;",1)
+              s=s.replace("quoteToast(freshMarket())","quoteToast(marketFetchOK&&freshMarket())",1)
+              old="$('calc').onclick=()=>{invalidate();try{latest=calculate("
+              new="$('calc').onclick=()=>{invalidate();try{if(auto&&!freshMarket())throw Error('Cotización P2P vencida. Desliza hacia abajo y comprueba los precios de Binance.');latest=calculate("
+              assert old in s,'No se encontró calculadora'
+              s=s.replace(old,new,1)
+              old="(mins<30?'Actualizado':'Precio anterior')+' · '+stamp(rates.updatedAt)+' · '+mins+' min'"
+              new="(mins<10?'Precio reciente':'⚠ Precio vencido')+' · '+stamp(rates.updatedAt)+' · '+mins+' min'"
+              assert old in s,'No se encontró indicador de antigüedad'
+              s=s.replace(old,new,1)
+              # el botón Actualizar se conserva como respaldo, pero no el interruptor automático
+              p.write_text(s,encoding='utf-8')
+              print('REMESA modificada: gesto, aviso, bloqueo de precio vencido y sin interruptor')
+          PY
+      - name: Comprobar que se guardó
+        run: |
+          git diff --check
+          git add index.html
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'REMESA: actualizar al deslizar y evitar cotizaciones vencidas'
+            git push
+          fi
+      - name: Publicar nueva versión usando el flujo de cotizaciones
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run actualizar-binance.yml --ref main
