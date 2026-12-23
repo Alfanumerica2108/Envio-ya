@@ -1,0 +1,94 @@
+name: REMESA precios repetidos y sin barra inferior
+'on':
+  push:
+    branches:
+    - main
+    paths:
+    - .github/workflows/remesa-precios-coincidentes-y-sin-barra.yml
+  workflow_dispatch: {}
+permissions:
+  contents: write
+  actions: write
+jobs:
+  aplicar:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Corregir interfaz y precios P2P
+      shell: bash
+      run: "python3 - <<'PY'\nfrom pathlib import Path\nimport re, textwrap\n\n# 1. Quitar exclusivamente la navegación\
+        \ fija inferior.\nhtml_path = Path(\"index.html\")\nhtml = html_path.read_text(encoding=\"utf-8\")\noriginal_html\
+        \ = html\nnav_pattern = r'<nav class=\"nav\" aria-label=\"Navegación\">.*?</nav>'\nhtml, removed = re.subn(nav_pattern,\
+        \ \"\", html, count=1, flags=re.S)\nif removed:\n    html = html.replace(\"padding:14px 12px 100px;\", \"\
+        padding:14px 12px 24px;\", 1)\nif '<nav class=\"nav\"' in html:\n    raise RuntimeError(\"No se pudo eliminar\
+        \ la barra inferior\")\nfor required in ('id=\"market\"', 'id=\"calc\"', 'id=\"settings\"'):\n    if required\
+        \ not in html:\n        raise RuntimeError(\"Falta función de REMESA: \" + required)\nif html != original_html:\n\
+        \    html_path.write_text(html, encoding=\"utf-8\")\nprint(\"Navegación inferior retirada; funciones conservadas.\"\
+        )\n\n# 2. Sustituir mediana por precio repetido en 2 o más anuncios P2P.\nworkflow_path = Path(\".github/workflows/actualizar-binance.yml\"\
+        )\nsrc = workflow_path.read_text(encoding=\"utf-8\")\nold_start = \"                          prices = sorted(a['price']\
+        \ for a in ads)\"\nold_end = \"                                  'method': 'median', 'adCount': len(ads)}\"\
+        \nif old_start in src and old_end in src:\n    a = src.index(old_start)\n    b = src.index(old_end, a) +\
+        \ len(old_end)\n    new_block = textwrap.indent(textwrap.dedent(\"\"\"\\\n    # Los anuncios se reciben\
+        \ como registros distintos de Binance P2P.\n    # Coincidencia exacta a dos decimales, en al menos dos anuncios.\n\
+        \    from collections import Counter\n    counts = Counter(round(ad['price'], 2) for ad in ads)\n    repeated\
+        \ = [price for price, n in counts.items() if n >= 2]\n    if not repeated:\n        print(f'{fiat}/{side}:\
+        \ ninguna cotización aparece en al menos 2 anuncios de {name}')\n        continue\n    # BUY: el menor precio\
+        \ confirmado; SELL: el mayor confirmado.\n    chosen = min(repeated) if side == 'BUY' else max(repeated)\n\
+        \    matching = [ad for ad in ads if round(ad['price'], 2) == chosen]\n    print(f'{fiat}/{side}: {len(matching)}\
+        \ anuncios P2P con {chosen:.2f}')\n    return {'price': chosen,\n            'merchant': f'{len(matching)}\
+        \ anuncios coincidentes',\n            'methods': 'Verificar monto y método de pago en Binance',\n     \
+        \       'method': 'coincidencia2', 'adCount': len(matching)}\n    \"\"\"), \"                          \"\
+        )\n    src = src[:a] + new_block.rstrip() + src[b:]\nelif \"'method': 'coincidencia2'\" not in src:\n  \
+        \  raise RuntimeError(\"No se encontró el cálculo original; se evita modificarlo a ciegas\")\n# Los 4 lados\
+        \ deben tener precio confirmado, no solamente dos.\nsrc = src.replace(\n    \"if ars is not None and bob\
+        \ is not None:\",\n    \"if all(x is not None for x in (ars, ars_sell, bob_buy, bob)):\", 1\n)\nsrc = src.replace(\n\
+        \    \"Mediana de hasta 20 anuncios por cada lado; compra ARS y venta BOB para calcular\",\n    \"Precio\
+        \ coincidente en 2 o más anuncios Binance P2P por lado; comprobar montos y pagos\", 1\n)\nsrc = src.replace(\n\
+        \    \"Cotizaciones actualizadas; ARS/BUY, ARS/SELL, BOB/BUY, BOB/SELL (medianas).\",\n    \"Cotizaciones\
+        \ actualizadas por coincidencia de al menos 2 anuncios.\", 1\n)\n# Si un lado no encuentra dos coincidencias,\
+        \ invalidar el archivo en vez\n# de republicar la mediana o conservar datos anteriores como si fueran actuales.\n\
+        old = \"              print('Datos incompletos: se conserva el último archivo de precios sin alterarlo.')\"\
+        \nnew = \"\"\"              Path('precios.json').write_text(\n                  json.dumps({'updatedAt':\
+        \ '1970-01-01T00:00:00+00:00',\n                              'source': 'Binance P2P',\n               \
+        \               'description': 'Sin 2 anuncios con el mismo precio en los cuatro lados'},\n            \
+        \                 ensure_ascii=False) + '\\\\\\\\n', encoding='utf-8')\n              print('Datos incompletos:\
+        \ cotización automática invalidada.')\"\"\"\n# Ensure Python source generated at runtime writes a REAL newline,\
+        \ not escaped literal.\nnew = new.replace(\"+ '\\\\\\\\n'\", \"+ '\\\\n'\")\nif old in src:\n    src = src.replace(old,\
+        \ new, 1)\nelif \"cotización automática invalidada\" not in src:\n    raise RuntimeError(\"Falta control\
+        \ de error al actualizar\")\nif src != workflow_path.read_text(encoding=\"utf-8\"):\n    workflow_path.write_text(src,\
+        \ encoding=\"utf-8\")\n\n# Validar sintaxis del Python incrustado en el flujo que publica cotizaciones.\n\
+        m = re.search(r\"^          python3 - <<'PY'\\n(.*?)^          PY$\", src, re.M | re.S)\nif not m:\n   \
+        \ raise RuntimeError(\"No se encontró bloque de Python de cotizaciones\")\nprogram = textwrap.dedent(m.group(1))\n\
+        compile(program, \"binance_rates.py\", \"exec\")\nprint(\"Código del cálculo Binance P2P validado.\")\n\
+        PY"
+    - name: Comprobar JavaScript y cambios
+      shell: bash
+      run: 'python3 - <<''PY''
+
+        from pathlib import Path
+
+        import re
+
+        s=Path(''index.html'').read_text(encoding=''utf-8'')
+
+        m=re.search(r''<script>(.*?)</script>'',s,re.S)
+
+        assert m, ''JavaScript no encontrado''
+
+        Path(''/tmp/remesa-verify.js'').write_text(m.group(1),encoding=''utf-8'')
+
+        assert ''<nav class="nav"'' not in s
+
+        PY
+
+        node --check /tmp/remesa-verify.js
+
+        git diff --check'
+    - name: Guardar cambios y volver a publicar
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: "git add index.html .github/workflows/actualizar-binance.yml\nif ! git diff --cached --quiet; then\n\
+        \  git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com'\
+        \ commit -m 'REMESA sin barra inferior y precios P2P coincidentes'\n  git push\nfi\ngh workflow run actualizar-binance.yml\
+        \ --ref main"
