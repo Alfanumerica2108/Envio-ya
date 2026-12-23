@@ -96,15 +96,21 @@ jobs:
                       ads = [parse_ad(row) for row in extract_rows(get_json(url, payload))]
                       ads = [a for a in ads if a]
                       if ads:
-                          prices = sorted(a['price'] for a in ads)
-                          mid = len(prices) // 2
-                          # Mediana: el precio central; las ofertas extremas no dominan el cálculo.
-                          typical = prices[mid] if len(prices) % 2 else (prices[mid - 1] + prices[mid]) / 2
-                          print(f'{fiat}/{side}: {len(ads)} anuncios con {name}; mediana {typical:.4f}')
-                          return {'price': round(typical, 4),
-                                  'merchant': 'Precio habitual de mercado',
-                                  'methods': 'Varios anunciantes y métodos de pago',
-                                  'method': 'median', 'adCount': len(ads)}
+                          # Usar solamente precios que coincidan en dos anuncios distintos.
+                          from collections import Counter
+                          counts = Counter(round(ad['price'], 2) for ad in ads)
+                          repeated = [price for price, count in counts.items() if count >= 2]
+                          if not repeated:
+                              print(f'{fiat}/{side}: sin 2 anuncios con precio coincidente en {name}')
+                              continue
+                          # Comprar USDT: menor precio coincidente; vender: mayor precio coincidente.
+                          chosen = min(repeated) if side == 'BUY' else max(repeated)
+                          matching = [ad for ad in ads if round(ad['price'], 2) == chosen]
+                          print(f'{fiat}/{side}: {len(matching)} anuncios coinciden en {chosen:.2f}')
+                          return {'price': chosen,
+                                  'merchant': f'{len(matching)} anuncios coincidentes',
+                                  'methods': 'Confirmar límites y medios de pago en Binance P2P',
+                                  'method': 'coincidencia2', 'adCount': len(matching)}
                       print(f'{fiat}/{side}: {name} no devolvió anuncios interpretables')
                   except Exception as e:
                       print(f'{fiat}/{side}: {name} falló: {type(e).__name__}: {e}')
@@ -116,18 +122,24 @@ jobs:
           ars_sell = fetch_ads('ARS', 'SELL')
           bob_buy = fetch_ads('BOB', 'BUY')
           bob = fetch_ads('BOB', 'SELL')
-          if ars is not None and bob is not None:
+          if all(x is not None for x in (ars, ars_sell, bob_buy, bob)):
               record = {'updatedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
                         'source': 'Anuncios públicos Binance P2P',
-                        'description': 'Mediana de hasta 20 anuncios por cada lado; compra ARS y venta BOB para calcular',
+                        'description': 'Precio coincidente en 2 o más anuncios por lado; verificar anuncios y límites en Binance P2P',
                         'ars': ars, 'bob': bob,
                         'arsBuy': ars, 'arsSell': ars_sell,
                         'bobBuy': bob_buy, 'bobSell': bob}
               Path('precios.json').write_text(json.dumps(record, ensure_ascii=False,
                                                     separators=(',', ':')) + '\n', encoding='utf-8')
-              print('Cotizaciones actualizadas; ARS/BUY, ARS/SELL, BOB/BUY, BOB/SELL (medianas).')
+              print('Cotizaciones P2P actualizadas por coincidencia de anuncios.')
           else:
-              print('Datos incompletos: se conserva el último archivo de precios sin alterarlo.')
+              # No publicar cotizaciones anteriores como nuevas si no hay coincidencias.
+              Path('precios.json').write_text(
+                  json.dumps({'updatedAt': '1970-01-01T00:00:00+00:00',
+                              'source': 'Binance P2P',
+                              'description': 'Sin suficientes anuncios coincidentes'},
+                             ensure_ascii=False) + '\n', encoding='utf-8')
+              print('No hay precios P2P repetidos para los cuatro lados: se invalidan los datos automáticos.')
 
           # Dólar blue: indicador independiente, solo para mostrar, sin participar en ningún cálculo.
           try:
