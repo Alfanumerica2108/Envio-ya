@@ -1,0 +1,96 @@
+name: REMESA seguridad cotizaciones vencidas
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/remesa-proteger-cotizaciones.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  proteger:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Evitar cotizaciones engañosas
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('index.html')
+          s=p.read_text(encoding='utf-8')
+          flag='REMESA_SEGURIDAD_VENCIDOS_V2'
+          if flag not in s:
+              # Un registro no puede aparecer como válido solo por descargar el mismo JSON.
+              old="let marketFetchOK=false;"
+              new="let marketFetchOK=false; // REMESA_SEGURIDAD_VENCIDOS_V2"
+              assert old in s, 'Falta bandera de mercado'
+              s=s.replace(old,new,1)
+              old="async function refreshRates(){if(busy)return;busy=true;marketFetchOK=false;$('refresh').disabled=true;$('refresh').textContent='Consultando…';$('refresh').classList.remove('is-fresh','is-stale');$('refresh').classList.add('is-loading');try{const r=await json('./precios.json');if(!validRates(r))throw Error('Datos incompletos');marketFetchOK=true;if(!rates||Date.parse(r.updatedAt)>=Date.parse(rates.updatedAt)){rates=r;put('lastBinanceRates_v1',JSON.stringify(r))}paintPrices();showStatus()}catch(e){paintPrices();showStatus(e.message)}finally{busy=false;$('refresh').disabled=false;renderMarketIndicator(marketFetchOK&&freshMarket())}}"
+              new="""async function refreshRates(){
+            if(busy)return;
+            busy=true;marketFetchOK=false;
+            const b=$('refresh');b.disabled=true;b.textContent='Consultando…';
+            b.classList.remove('is-fresh','is-stale');b.classList.add('is-loading');
+            try{
+              const r=await json('./precios.json');
+              const t=Date.parse(r?.updatedAt);
+              if(!validRates(r)||!Number.isFinite(t)||Date.now()-t<0||Date.now()-t>=600000)
+                throw Error('Cotizaciones P2P vencidas o incompletas');
+              // Jamás sustituir una lectura del servidor por una cotización antigua guardada.
+              rates=r;marketFetchOK=true;
+              put('lastBinanceRates_v1',JSON.stringify(r));
+              paintPrices();showStatus();
+            }catch(e){
+              // Datos antiguos no deben seguir en pantalla aunque existan en memoria local.
+              marketFetchOK=false;rates=null;
+              paintPrices();invalidate();showStatus(e.message);
+            }finally{
+              busy=false;b.disabled=false;
+              renderMarketIndicator(freshMarket());
+            }
+          }"""
+              assert old in s,'No coincide la función de lectura; no se aplicó la modificación'
+              s=s.replace(old,new,1)
+              old="function freshMarket(){const t=rates&&Date.parse(rates.updatedAt);return auto&&Number.isFinite(t)&&Date.now()-t>=0&&Date.now()-t<10*60*1000&&['ARS','BOB'].every(c=>['BUY','SELL'].every(q=>valid(entry(c,q)?.price)));}"
+              new="function freshMarket(){const t=rates&&Date.parse(rates.updatedAt);return auto&&marketFetchOK&&Number.isFinite(t)&&Date.now()-t>=0&&Date.now()-t<10*60*1000&&['ARS','BOB'].every(c=>['BUY','SELL'].every(q=>valid(entry(c,q)?.price)));}"
+              assert old in s,'No coincide la validación de cotizaciones'
+              s=s.replace(old,new,1)
+              old="setInterval(()=>{if(!busy)renderMarketIndicator(marketFetchOK&&freshMarket());},30000);"
+              new="setInterval(()=>{if(!busy){if(auto&&!freshMarket()){marketFetchOK=false;rates=null;paintPrices();invalidate();}renderMarketIndicator(freshMarket());}},5000);"
+              assert old in s,'No coincide el control de vencimiento'
+              s=s.replace(old,new,1)
+              # No ofrecer cotizaciones del navegador como punto de partida antes del fetch.
+              old="let rates=load('lastBinanceRates_v1');if(!validRates(rates))rates=null;"
+              new="let rates=null; // Sin mostrar precios guardados hasta verificar archivo actual"
+              assert old in s,'No coincide el caché previo'
+              s=s.replace(old,new,1)
+              p.write_text(s,encoding='utf-8')
+              print('Seguridad aplicada: lectura reciente, invalidación y borrado de precios automáticos vencidos')
+          else:
+              print('Seguridad ya aplicada')
+          PY
+      - name: Validar sintaxis antes de guardar
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          s=Path('index.html').read_text(encoding='utf-8')
+          j=re.search(r'<script>(.*?)</script>',s,re.S)
+          assert j and 'REMESA_SEGURIDAD_VENCIDOS_V2' in s
+          Path('/tmp/remesa-check.js').write_text(j.group(1),encoding='utf-8')
+          PY
+          node --check /tmp/remesa-check.js
+          git diff --check
+      - name: Guardar y publicar la versión segura
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add index.html
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'REMESA: impedir cotizaciones automáticas vencidas'
+            git push
+          fi
+          gh workflow run actualizar-binance.yml --ref main
