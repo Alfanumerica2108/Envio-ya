@@ -1,0 +1,127 @@
+name: REMESA corregir modo seguro y actualizacion
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/remesa-corregir-modo-manual-y-aviso.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Corregir REMESA
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("index.html")
+          s=p.read_text(encoding="utf-8")
+          flag="REMESA_MANUAL_SEGURO_V2"
+          if flag in s:
+              print("Esta corrección ya estaba aplicada.")
+          else:
+              def replace(old,new,description):
+                  global s
+                  n=s.count(old)
+                  if n!=1: raise RuntimeError(f"Se esperaba 1 aparición de {description}, encontradas {n}; no se altera la aplicación.")
+                  s=s.replace(old,new,1)
+
+              # Conservar el valor elegido por el usuario al salir de la app.
+              replace("let auto=true,mode='ARS',latest=null,busy=false;put('autoMode',true);",
+                      "let auto=get('autoMode','true')!=='false',mode='ARS',latest=null,busy=false;",
+                      "modo manual persistente")
+
+              # Nunca volver a mostrar datos de un modo anterior cuando falla Binance.
+              replace("const val=auto&&rates?entry(c,side[c])?.price:manual[k];",
+                      "const val=auto?entry(c,side[c])?.price:manual[k];",
+                      "precio visible en modo automático")
+
+              # Un solo cartel que refleje el estado manual y el automático.
+              replace("function renderMarketIndicator(ok){",
+                      "function renderMarketIndicator(ok){",
+                      "función indicadora") if False else None
+              replace("  b.classList.remove('is-fresh','is-stale','is-loading');\n  b.classList.add(ok?'is-fresh':'is-stale');\n  b.textContent=ok?'Actualizado':'No actualizado';",
+                      """  b.classList.remove('is-fresh','is-stale','is-loading','is-manual');
+            if(!auto){b.classList.add('is-manual');b.textContent='Precio manual';return;}
+            b.classList.add(ok?'is-fresh':'is-stale');
+            b.textContent=ok?'Actualizado':'No actualizado';""",
+                      "estado del indicador")
+              replace("#refresh.rate-indicator.is-loading{background:#25303c;color:#d7e1ec;border-color:#405267}",
+                      "#refresh.rate-indicator.is-loading{background:#25303c;color:#d7e1ec;border-color:#405267}\n#refresh.rate-indicator.is-manual{background:#3e3420;color:#f9e1a4;border-color:#8c7448}\n/* REMESA_MANUAL_SEGURO_V2 */\nhtml,body{overscroll-behavior-y:contain}",
+                      "estilos de estado")
+
+              # Tocar el botón vuelve a intentar el archivo; no prometer Binance en directo.
+              replace("async function refreshAll(){auto=true;put('autoMode',true);await Promise.all([refreshRates(),refreshBlue()]);} $('refresh').onclick=refreshAll;",
+                      """async function refreshAll(notify=false,forceAuto=false){
+            const previous=rates?.updatedAt||null;
+            if(forceAuto){auto=true;put('autoMode',true);}
+            if(auto)await Promise.all([refreshRates(),refreshBlue()]);
+            else await refreshBlue();
+            if(notify)quoteToast(freshMarket(),!!(freshMarket()&&(!previous||Date.parse(rates.updatedAt)>Date.parse(previous))));
+            renderMarketIndicator(freshMarket());
+          }
+          $('refresh').onclick=()=>refreshAll(true,true);""",
+                      "acción de actualizar")
+
+              # Rehabilitar confirmación de 2 segundos con distinción datos nuevos/sin cambios/fallo.
+              replace("function quoteToast(ok){return;","function quoteToast(ok,changed){","cartel de 2 segundos")
+              replace("el.textContent=ok?'✓ Precios actualizados':'⚠ No se pudo actualizar';",
+                      """el.textContent=!ok?'⚠ No se pudo actualizar':changed?'✓ Precios actualizados':'✓ Precios comprobados, sin cambios';el.style.background=ok?'#0d322c':'#4b2028';el.style.borderColor=ok?'#359c7c':'#a84a5a';""",
+                      "texto del aviso")
+              replace("async function pullMarketRefresh(){await refreshAll();}",
+                      "async function pullMarketRefresh(){await refreshAll(true,true);}",
+                      "gesto de deslizar")
+
+              # Al editar una cotización, es manual hasta que el usuario pulse Actualizar.
+              replace("invalidate();showStatus()})}",
+                      "invalidate();showStatus();renderMarketIndicator(false)})}",
+                      "indicador al escribir precio manual")
+              replace("paintPrices();showStatus();showBlue();refreshAll();",
+                      "paintPrices();showStatus();showBlue();if(auto)refreshAll(false,false);else renderMarketIndicator(false);",
+                      "inicio y recuperación de modo")
+              replace("document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshAll()});",
+                      "document.addEventListener('visibilitychange',()=>{if(!document.hidden&&auto)refreshAll(false,false)});",
+                      "reapertura de aplicación")
+              replace("window.addEventListener('pageshow',e=>{if(e.persisted)refreshAll()});",
+                      "window.addEventListener('pageshow',e=>{if(e.persisted&&auto)refreshAll(false,false)});",
+                      "restauración de página")
+              replace("setInterval(refreshAll,300000);",
+                      "setInterval(()=>{if(auto)refreshAll(false,false);},300000);",
+                      "intervalo de actualización")
+              for check in ("if(auto&&!freshMarket())throw Error(","marketFetchOK=false;rates=null;","let rates=null;"):
+                  if check not in s:raise RuntimeError("Falta protección frente a precios vencidos: "+check)
+              p.write_text(s,encoding="utf-8")
+              print("Actualización aplicada; manual persistente; aviso de 2 segundos; sin reutilizar precios vencidos.")
+          PY
+      - name: Comprobar JavaScript
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          s=Path('index.html').read_text(encoding='utf-8')
+          assert 'REMESA_MANUAL_SEGURO_V2' in s
+          assert "if(!document.hidden&&auto)refreshAll(false,false)" in s
+          assert "function quoteToast(ok,changed){" in s
+          assert "if(auto&&!freshMarket())throw Error(" in s
+          m=re.search(r'<script>(.*?)</script>',s,re.S)
+          assert m
+          Path('/tmp/check-remesa.js').write_text(m.group(1),encoding='utf-8')
+          PY
+          node --check /tmp/check-remesa.js
+          git diff --check
+      - name: Guardar y publicar
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add index.html
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'REMESA: modo manual estable y aviso de actualización'
+            git push
+          fi
+          gh workflow run actualizar-binance.yml --ref main
